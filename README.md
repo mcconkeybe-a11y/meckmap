@@ -1,2 +1,3 @@
 # meckmap
-Meck map
+
+Private, password-protected page.
