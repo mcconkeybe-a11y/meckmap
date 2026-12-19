@@ -1,5 +1,5 @@
 // MeckMap offline shell: serve the last copy instantly, refresh it in the background.
-const C = 'meckmap-shell-v2';
+const C = 'meckmap-shell-v3';
 self.addEventListener('install', e => { self.skipWaiting(); e.waitUntil(caches.open(C).then(c => c.addAll(['./', 'icon.png'])).catch(() => {})); });
 self.addEventListener('activate', e => e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k !== C).map(k => caches.delete(k)))).then(() => self.clients.claim())));
 self.addEventListener('fetch', e => {
