@@ -1,22 +1,24 @@
+-- New-home permits: the building permit itself (not its trade permits) under USDC 101 (single family detached), 102 (attached), 103 (two family).
+create or replace function is_new_home(usdc text) returns boolean
+  language sql immutable as $$ select usdc ~ '^\s*10[123]\M' $$;
+create or replace function is_demolition(usdc text) returns boolean
+  language sql immutable as $$ select usdc ~ '^\s*64[5-9]\M' $$;
+
 -- All permits, legacy and Accela, in one shape. Where both feeds carry the same
 -- permit number the Accela row wins.
 create or replace view permit as
   select 'accela' as source, permit_number, pid, address, zip, issue_date, completion_date, status,
          work_type, usdc, description, project_name, cost, heated_sf, total_sf, units, jurisdiction,
-         geom, first_seen, last_seen
+         geom, first_seen, last_seen,
+         is_new_home(usdc) and work_type = 'New' as new_home, is_demolition(usdc) as demolition
     from permit_accela
   union all
   select 'legacy', l.permit_number, l.pid, l.address, l.zip, l.issue_date, l.completion_date, l.status,
          l.work_type, l.usdc, l.description, l.project_name, l.cost, l.heated_sf, l.total_sf, l.units,
-         l.jurisdiction, l.geom, l.first_seen, l.last_seen
+         l.jurisdiction, l.geom, l.first_seen, l.last_seen,
+         is_new_home(l.usdc) and coalesce(l.work_type, 'New') = 'New', is_demolition(l.usdc)
     from permit_legacy l
    where not exists (select 1 from permit_accela a where a.permit_number = l.permit_number);
-
--- New-home permits: USDC 101 (single family detached), 102 (attached), 103 (two family).
-create or replace function is_new_home(usdc text) returns boolean
-  language sql immutable as $$ select usdc ~ '^\s*10[123]\M' $$;
-create or replace function is_demolition(usdc text) returns boolean
-  language sql immutable as $$ select usdc ~ '^\s*64[5-9]\M' $$;
 
 -- Everything the one-glance page needs for a parcel, in one round trip.
 -- p_mls = false leaves every MLS-derived figure out (for users without MLS access).
@@ -47,7 +49,7 @@ with lot as (
   select p.* from sides s join permit p
       on ST_DWithin(p.geom::geography, s.pt::geography, 805)
    where p.issue_date > now() - interval '24 months'
-     and (is_new_home(p.usdc) or is_demolition(p.usdc))
+     and (p.new_home or p.demolition)
 ), near_mls as (
   select m.* from sides s join mls_listing m
       on ST_DWithin(m.geom::geography, s.pt::geography, 805)
@@ -65,8 +67,8 @@ with lot as (
 select case when not exists (select 1 from lot) then null else jsonb_build_object(
   'pid', p_pid,
   'parcel', (select jsonb_build_object(
-      'address', m.address, 'zip', m.zip, 'owner', concat_ws(', ', m.owner_last, m.owner_first),
-      'mail_address', concat_ws(', ', m.mail_address, m.mail_city, m.mail_state),
+      'address', m.address, 'zip', (select zip from parcel_zoning z where z.pid = p_pid limit 1), 'owner', concat_ws(', ', m.owner_last, m.owner_first),
+      'mail_address', concat_ws(', ', m.mail_address, m.mail_city, m.mail_state, m.mail_zip),
       'land_use', m.land_use, 'neighborhood', m.neighborhood, 'legal', m.legal_desc,
       'acres', m.acres, 'year_built', nullif(m.year_built, 0), 'heated_area', m.heated_area,
       'land_value', m.land_value, 'building_value', m.building_value, 'total_value', m.total_value,
@@ -94,15 +96,15 @@ select case when not exists (select 1 from lot) then null else jsonb_build_objec
              sold_as_vacant, grantor, grantee
         from parcel_sale where pid = p_pid) x), '[]'::jsonb),
   'nearby_half_mile_24mo', (select jsonb_build_object(
-      'new_home_permits', count(*) filter (where is_new_home(usdc)),
-      'demolition_permits', count(*) filter (where is_demolition(usdc)),
+      'new_home_permits', count(*) filter (where new_home),
+      'demolition_permits', count(*) filter (where demolition),
       'median_new_home_heated_sf', percentile_cont(0.5) within group (order by heated_sf)
-                                     filter (where is_new_home(usdc) and heated_sf > 0),
+                                     filter (where new_home and heated_sf > 0),
       'median_new_home_permit_cost', percentile_cont(0.5) within group (order by cost)
-                                     filter (where is_new_home(usdc) and cost > 0),
+                                     filter (where new_home and cost > 0),
       'recent', (select coalesce(jsonb_agg(y), '[]'::jsonb) from (
           select permit_number, issue_date::date as issue_date, address, usdc, heated_sf, cost, project_name, status
-            from near_permit where is_new_home(usdc) order by issue_date desc limit 25) y))
+            from near_permit where new_home order by issue_date desc limit 25) y))
       from near_permit),
   'mls', case when not p_mls then null else jsonb_build_object(
       'on_parcel', coalesce((select jsonb_agg(x order by x.modification_ts desc) from (

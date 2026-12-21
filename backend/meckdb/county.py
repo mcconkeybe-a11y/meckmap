@@ -7,6 +7,7 @@ a restart) carries on from the same page the next time `tick` runs.
 import datetime as dt
 import gzip
 import json
+import struct
 import time
 import urllib.parse
 import urllib.request
@@ -37,13 +38,23 @@ def _get(url, params):
             if "error" in data:
                 raise RuntimeError(f"county server: {data['error']}")
             return data
-        except Exception:
-            if attempt == 4:
+        except Exception as e:
+            if attempt == 4 or getattr(e, "code", 0) == 500:
                 raise
             time.sleep(5 * 2 ** attempt)
 
 
+def _fix(v):
+    """The county's GeoJSON output writes some whole-number fields as the raw
+    bits of the integer read as a float (653800 arrives as 3.23e-318). Any
+    float that small is one of those; turn it back into the integer."""
+    if isinstance(v, float) and 0 < abs(v) < 1e-300:
+        return int.from_bytes(struct.pack("<d", v), "little", signed=True)
+    return v
+
+
 def _num(v):
+    v = _fix(v)
     if v is None or isinstance(v, (int, float)):
         return v
     try:
@@ -99,7 +110,7 @@ def _row(name, L, oid_field, date_fields, feat, run_id):
     for k, v in p.items():
         if k in drop or k in curated_src or v in (None, ""):
             continue
-        attrs[k] = _date(v).isoformat() if k in date_fields and _date(v) else v
+        attrs[k] = _date(v).isoformat() if k in date_fields and _date(v) else _fix(v)
     if L.get("table") == "overlay":
         label = _text(p.get(L["label"])) if L["label"] else None
         return oid, [f"{L['overlay']}:{oid}", L["overlay"], label, json.dumps(attrs), geom, run_id]
@@ -134,12 +145,20 @@ def sync_layer(conn, name, deadline, log=print):
     date_fields = {f["name"] for f in meta["fields"] if f["type"] == "esriFieldTypeDate"}
     sql = _upsert_sql(name, L)
 
+    page = L["page"]
     while time.monotonic() < deadline:
-        data = _get(url + "/query", {
-            "where": f"{oid_field} > {cursor}", "orderByFields": oid_field,
-            "outFields": "*", "resultRecordCount": L["page"], "outSR": 4326,
-            "returnGeometry": "true" if L["geom"] else "false",
-            "geometryPrecision": 6, "f": "geojson"})
+        try:
+            data = _get(url + "/query", {
+                "where": f"{oid_field} > {cursor}", "orderByFields": oid_field,
+                "outFields": "*", "resultRecordCount": page, "outSR": 4326,
+                "returnGeometry": "true" if L["geom"] else "false",
+                "geometryPrecision": 6, "f": "geojson"})
+        except Exception:
+            if page <= 10:
+                raise
+            page = max(10, page // 5)        # heavy shapes: ask for fewer at a time
+            log(f"{name}: server error, retrying with {page} per request")
+            continue
         feats = data.get("features", [])
         if not feats:
             table = table_of(name)

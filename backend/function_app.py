@@ -89,8 +89,8 @@ def search(req: func.HttpRequest) -> func.HttpResponse:
         return _json([])
     with _conn() as conn:
         rows = conn.execute(
-            "select distinct pid, address, zip from parcel_cama "
-            "where pid = %s or address like %s order by address limit 25", (q, q + "%")).fetchall()
+            "select distinct c.pid, c.address, z.zip from parcel_cama c left join parcel_zoning z using (pid) "
+            "where c.pid = %s or c.address like %s order by c.address limit 25", (q, q + "%")).fetchall()
     return _json([{"pid": p, "address": a, "zip": z} for p, a, z in rows])
 
 

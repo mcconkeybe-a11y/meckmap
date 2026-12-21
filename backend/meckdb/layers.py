@@ -70,7 +70,7 @@ LAYERS = {
     "parcel_cama": dict(
         service="TaxParcel_camadata", mode="snapshot", geom="MultiPolygon", every_hours=168,
         page=1000, drop=[],
-        cols=[("pid", "pid", T), ("address", "address", T), ("zip", "zipcode", T),
+        cols=[("pid", "pid", T), ("address", "address", T), ("mail_zip", "zipcode", T),
               ("owner_last", "ownrlstnme", T), ("owner_first", "ownrfrstnme", T),
               ("mail_address", "mailaddr1", T), ("mail_city", "city", T),
               ("mail_state", "state", T), ("land_use", "landuse_description", T),
@@ -131,6 +131,8 @@ def ddl():
             f"  last_seen timestamptz not null default now()\n);")
         idx = [c for c, _, _ in L["cols"] if c in ("pid", "issue_date", "sale_date", "co_date", "zip")]
         out += [f"create index if not exists {name}_{c}_idx on {name} ({c});" for c in idx]
+        if name == "parcel_cama":
+            out.append("create index if not exists parcel_cama_address_idx on parcel_cama (address text_pattern_ops);")
         if L["geom"]:
             out.append(f"create index if not exists {name}_geom_idx on {name} using gist (geom);")
     out.append(
